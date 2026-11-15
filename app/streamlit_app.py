@@ -25,12 +25,14 @@ from lib.catalog import (  # noqa: E402
 from lib.layers import (  # noqa: E402
     PALETTES,
     bounds_center,
+    colorize_categorical,
     colorize_series,
     compute_breaks,
     legend_rows,
     make_geojson_layer,
     make_grid_cell_layer,
     make_view,
+    recommended_style,
 )
 from lib.paths import APP_CACHE, CELLS_100M  # noqa: E402
 from lib.queries import (  # noqa: E402
@@ -161,6 +163,7 @@ def sidebar():
             )
             selection["feature"] = filtered[idx]
             selection["column"] = filtered[idx].column
+            selection["unit"] = filtered[idx].unit
             selection["kind"] = "continuous"
     else:
         if not cvis:
@@ -183,6 +186,7 @@ def sidebar():
             )
             cc = cvi.columns[col_idx]
             selection["column"] = cc.name
+            selection["unit"] = cc.unit
             selection["kind"] = cc.kind
             selection["feature"] = None
 
@@ -214,10 +218,21 @@ def sidebar():
     if level == "100m" and not selection["kreis"]:
         st.sidebar.warning("Select a Kreis to view 100 m cells.")
 
+    rec = recommended_style(
+        selection.get("column", ""),
+        unit=selection.get("unit", ""),
+        kind=selection.get("kind", "continuous"),
+    )
+
     st.sidebar.markdown("---")
     st.sidebar.subheader("Styling")
-    palette = st.sidebar.selectbox(
-        "Palette", list(PALETTES.keys()), index=0,
+    palette_choice = st.sidebar.selectbox(
+        "Palette",
+        ["Auto (recommended)"] + list(PALETTES.keys()),
+        index=0,
+    )
+    resolved_palette = (
+        rec["palette"] if palette_choice == "Auto (recommended)" else palette_choice
     )
     scale_mode = st.sidebar.radio(
         "Scale", ["quantile", "linear"], horizontal=True,
@@ -225,7 +240,9 @@ def sidebar():
     clip = st.sidebar.checkbox("Clip to 2nd–98th percentile", value=True)
     log_scale = st.sidebar.checkbox("Log scale (log1p)", value=False)
     selection.update(
-        palette=palette,
+        palette=resolved_palette,
+        palette_choice=palette_choice,
+        direction_hint=rec["direction"],
         scale_mode=scale_mode,
         clip_pct=(2.0, 98.0) if clip else (0.0, 100.0),
         log_scale=log_scale,
@@ -261,14 +278,18 @@ def _build_map(sel: dict, df: pd.DataFrame):
     if df.empty or "value" not in df.columns:
         return None, [], make_view()
 
-    breaks = compute_breaks(
-        df["value"].tolist(),
-        mode=sel["scale_mode"],
-        clip_pct=sel["clip_pct"],
-        log_scale=sel["log_scale"],
-    )
-    colors = colorize_series(df["value"], breaks, palette=palette)
-    legend = legend_rows(breaks, palette=palette)
+    if sel.get("kind") == "categorical":
+        colors, legend = colorize_categorical(df["value"])
+    else:
+        has_missing = bool(df["value"].isna().any())
+        breaks = compute_breaks(
+            df["value"].tolist(),
+            mode=sel["scale_mode"],
+            clip_pct=sel["clip_pct"],
+            log_scale=sel["log_scale"],
+        )
+        colors = colorize_series(df["value"], breaks, palette=palette)
+        legend = legend_rows(breaks, palette=palette, has_missing=has_missing)
 
     layers = []
     view = make_view()
@@ -344,9 +365,19 @@ def _build_map(sel: dict, df: pd.DataFrame):
     return deck, legend, view
 
 
-def _render_legend(legend: list[dict]):
+def _render_legend(legend: list[dict], sel: dict | None = None):
     if not legend:
         return
+    if sel:
+        pal = sel.get("palette", "")
+        unit = sel.get("unit", "")
+        hint = sel.get("direction_hint", "")
+        meta_bits = [b for b in (f"Palette: `{pal}`" if pal else "",
+                                 f"Unit: `{unit}`" if unit else "") if b]
+        if meta_bits:
+            st.caption(" · ".join(meta_bits))
+        if hint:
+            st.caption(hint)
     parts = [
         f'<span style="display:inline-block;width:14px;height:14px;'
         f'background:{r["color"]};margin-right:6px;border:1px solid #666;"></span>'
@@ -373,12 +404,28 @@ def _render_stats_hist(sel: dict):
     if sel["source"] == "Features":
         stats = feature_stats(col, level, kreis=kreis)
         hist = feature_histogram(col, level, kreis=kreis)
+        is_cat = False
     else:
         df = _load_values(sel)
+        is_cat = sel.get("kind") == "categorical"
         if df.empty or "value" not in df.columns:
             stats, hist = {}, pd.DataFrame()
+        elif is_cat:
+            v = df["value"].dropna().astype(str)
+            vc = v.value_counts()
+            stats = {
+                "n": int(len(v)),
+                "n_missing": int(df["value"].isna().sum()),
+                "n_categories": int(vc.shape[0]),
+                "top_category": str(vc.index[0]) if len(vc) else None,
+                "top_count": int(vc.iloc[0]) if len(vc) else 0,
+            }
+            hist = pd.DataFrame({
+                "category": vc.index[:25].astype(str),
+                "count": vc.iloc[:25].to_numpy(),
+            })
         else:
-            v = df["value"].dropna()
+            v = pd.to_numeric(df["value"], errors="coerce").dropna()
             stats = {
                 "n": int(len(v)),
                 "n_missing": int(df["value"].isna().sum()),
@@ -406,9 +453,10 @@ def _render_stats_hist(sel: dict):
         else:
             st.write("No data.")
     with c2:
-        st.subheader("Histogram")
+        st.subheader("Category counts" if is_cat else "Histogram")
         if not hist.empty:
-            st.bar_chart(hist.set_index("bin_left")["count"])
+            idx_col = "category" if is_cat else "bin_left"
+            st.bar_chart(hist.set_index(idx_col)["count"])
         else:
             st.write("No data.")
 
@@ -588,7 +636,7 @@ def main():
         )
     with col_leg:
         st.markdown("**Legend**")
-        _render_legend(legend)
+        _render_legend(legend, sel)
 
     _render_stats_hist(sel)
 

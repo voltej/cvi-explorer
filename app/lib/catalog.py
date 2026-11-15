@@ -221,7 +221,7 @@ def load_sources(path: Path | None = None) -> list[DataSource]:
 
 
 def feature_blocks(features: list[Feature]) -> list[str]:
-    order = ["aef", "censA", "censB", "grid", "clms", "lst", "hazard", "admin"]
+    order = ["cvi", "hazard", "aef", "censA", "censB", "grid", "clms", "lst", "admin"]
     present = {f.block for f in features if f.block}
     return [b for b in order if b in present] + sorted(present - set(order))
 
@@ -279,7 +279,17 @@ def discover_cvi_outputs(folder: Path | None = None) -> list[CVIOutput]:
     results: list[CVIOutput] = []
     con = duckdb.connect()
 
-    for pq_path in sorted(root.glob("*.parquet")):
+    def _cvi_priority(p: Path) -> tuple[int, str]:
+        stem = p.stem.lower()
+        if stem == "cvi_v2_stat":
+            return (0, stem)
+        if stem == "cvi_v2_sae":
+            return (1, stem)
+        if stem.startswith("demo"):
+            return (99, stem)
+        return (10, stem)
+
+    for pq_path in sorted(root.glob("*.parquet"), key=_cvi_priority):
         name = pq_path.stem
         meta_path = pq_path.with_suffix(".meta.json")
         meta: dict[str, Any] = {}

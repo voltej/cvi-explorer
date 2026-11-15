@@ -31,6 +31,11 @@ PALETTES = {
         (146, 197, 222), (209, 229, 240), (253, 219, 199),
         (244, 165, 130), (214, 96, 77), (178, 24, 43), (103, 0, 31),
     ],
+    "RdYlGn": [
+        (165, 0, 38), (215, 48, 39), (244, 109, 67),
+        (253, 174, 97), (254, 224, 139), (217, 239, 139),
+        (166, 217, 106), (102, 189, 99), (26, 152, 80), (0, 104, 55),
+    ],
     "Spectral": [
         (158, 1, 66), (213, 62, 79), (244, 109, 67),
         (253, 174, 97), (254, 224, 139), (230, 245, 152),
@@ -38,7 +43,79 @@ PALETTES = {
     ],
 }
 
+CATEGORICAL_COLORS = [
+    (31, 119, 180), (255, 127, 14), (44, 160, 44), (214, 39, 40),
+    (148, 103, 189), (140, 86, 75), (227, 119, 194), (127, 127, 127),
+    (188, 189, 34), (23, 190, 207), (57, 59, 121), (99, 121, 57),
+    (140, 109, 49), (132, 60, 57), (123, 65, 115), (49, 130, 189),
+    (230, 85, 13), (49, 163, 84), (117, 107, 177), (99, 99, 99),
+]
+
 MISSING_RGBA = (180, 180, 180, 80)
+
+
+def recommended_style(
+    column: str,
+    unit: str = "",
+    kind: str = "continuous",
+) -> dict[str, str]:
+    """Return appropriate palette and directional legend caption for a layer."""
+    col = (column or "").lower()
+    u = (unit or "").lower()
+
+    if kind == "categorical":
+        return {
+            "palette": "Categorical",
+            "direction": "Dominant category / latent pattern",
+        }
+
+    # Uncertainty / dispersion
+    if "uq_std" in col or col.endswith("__uq"):
+        return {
+            "palette": "Viridis",
+            "direction": "Purple = low · Yellow = high 3-seed uncertainty (sd)",
+        }
+
+    # Protective Adaptive Capacity (+ = better protection)
+    if (
+        col.endswith("ac_score")
+        or col.endswith("ac_sae")
+        or "tree_cover" in col
+        or "green_presence" in col
+        or "flaechejebew" in col
+        or "eigentuemerquote" in col
+        or "waermepumpen" in col
+    ):
+        return {
+            "palette": "RdYlGn",
+            "direction": "Red = lower · Green = higher protection (+ = better)",
+        }
+
+    # Heavy rain / precipitation hazards & rain risk
+    if any(k in col for k in (
+        "risk_rain", "haz_rain", "__r10mm", "__r20mm",
+        "__r95ptot", "__rx1day", "__rx5day", "water_presence",
+    )):
+        return {
+            "palette": "Blues",
+            "direction": "Light → Dark blue = higher rain hazard / risk",
+        }
+
+    # Centered z-score CVI / pillar / heat-hazard indices
+    if u == "z" or any(col.endswith(s) for s in (
+        "cvi_vuln", "cvi_vuln_pca", "exp_score", "exp_sae",
+        "sen_score", "sen_sae", "haz_heat",
+    )):
+        return {
+            "palette": "RdBu",
+            "direction": "Blue = below avg (<0) · Red = above avg (>0) [z]",
+        }
+
+    # Heat risk, vulnerability percentiles, HYRAS heat, LST, imperviousness
+    return {
+        "palette": "YlOrRd",
+        "direction": "Yellow → Dark red = low → high intensity",
+    }
 
 
 def compute_breaks(
@@ -122,6 +199,7 @@ def colorize_series(
 def legend_rows(
     breaks: list[float],
     palette: str = "YlOrRd",
+    has_missing: bool = False,
 ) -> list[dict[str, Any]]:
     colors = PALETTES.get(palette, PALETTES["YlOrRd"])
     n_bins = max(len(breaks) - 1, 1)
@@ -134,7 +212,49 @@ def legend_rows(
             "color": f"rgb({r},{g},{b})",
             "label": f"{lo:.3g} – {hi:.3g}",
         })
+    if has_missing:
+        r, g, b, _ = MISSING_RGBA
+        rows.append({"color": f"rgb({r},{g},{b})", "label": "No data"})
     return rows
+
+
+def colorize_categorical(
+    series: pd.Series,
+    alpha: int = 185,
+) -> tuple[list[list[int]], list[dict[str, Any]]]:
+    """Assign deterministic distinct RGBA colours + legend rows for categorical series."""
+    vc = series.dropna().astype(str).value_counts()
+    cats = list(vc.index[: len(CATEGORICAL_COLORS)])
+    cmap = {
+        cat: [*CATEGORICAL_COLORS[i % len(CATEGORICAL_COLORS)], int(alpha)]
+        for i, cat in enumerate(cats)
+    }
+    fallback = [145, 145, 145, int(alpha)]
+    colors: list[list[int]] = []
+    has_missing = False
+    has_other = False
+    for v in series:
+        if pd.isna(v):
+            colors.append(list(MISSING_RGBA))
+            has_missing = True
+        else:
+            sv = str(v)
+            if sv in cmap:
+                colors.append(cmap[sv])
+            else:
+                colors.append(fallback)
+                has_other = True
+
+    legend = []
+    for cat in cats:
+        r, g, b, _ = cmap[cat]
+        legend.append({"color": f"rgb({r},{g},{b})", "label": cat})
+    if has_other:
+        legend.append({"color": "rgb(145,145,145)", "label": "Other"})
+    if has_missing:
+        r, g, b, _ = MISSING_RGBA
+        legend.append({"color": f"rgb({r},{g},{b})", "label": "No data"})
+    return colors, legend
 
 
 def make_geojson_layer(

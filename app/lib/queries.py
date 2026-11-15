@@ -450,9 +450,10 @@ def join_geojson_values(
 
 
 def cache_ready() -> bool:
+    from lib.bootstrap import cache_ready_on_disk
     from lib.paths import FEATURES_JSON
     return (
-        CELLS_100M.exists()
+        cache_ready_on_disk()
         and AGG_KREIS.exists()
         and FEATURES_JSON.exists()
     )

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.request import Request, urlopen
 
-from lib.paths import APP_CACHE, CELLS_100M, REPO
+from lib.paths import APP_CACHE, CELLS_100M, CVI_OUTPUTS, REPO
 
 MARKER = APP_CACHE / ".bootstrap_ok"
 DEFAULT_HF_FILE = "app_cache.tar.gz"
@@ -47,7 +47,17 @@ def _secret(name: str) -> str:
 
 
 def cache_ready_on_disk() -> bool:
-    return CELLS_100M.exists() and CELLS_100M.stat().st_size > 0
+    base_ok = CELLS_100M.exists() and CELLS_100M.stat().st_size > 0
+    if not base_ok:
+        return False
+    # If cloud bootstrap secrets are configured, ensure pre-v2 container caches
+    # refresh automatically to pick up cvi_v2_stat + cvi_v2_sae.
+    if _secret("CVI_CACHE_URL") or _secret("CVI_HF_DATASET"):
+        v2_stat = CVI_OUTPUTS / "cvi_v2_stat.parquet"
+        v2_sae = CVI_OUTPUTS / "cvi_v2_sae.parquet"
+        if not (v2_stat.exists() and v2_sae.exists()):
+            return False
+    return True
 
 
 def ensure_app_cache(

@@ -5,7 +5,8 @@ import runpy
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "app"
-sys.path.insert(0, str(APP))
+HERE = Path(__file__).resolve().parent
+APP = next(p / "app" for p in (HERE, HERE.parent) if (p / "app").is_dir())
+if str(APP) not in sys.path:
+    sys.path.insert(0, str(APP))
 runpy.run_path(str(APP / "streamlit_app.py"), run_name="__main__")

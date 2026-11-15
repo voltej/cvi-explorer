@@ -24,6 +24,7 @@ fi
 
 STAMP=$(date +%Y%m%d)
 TAR_GZ="$OUT_DIR/app_cache_${STAMP}.tar.gz"
+TAR_GZ_LATEST="$OUT_DIR/app_cache.tar.gz"
 TAR_ZST="$OUT_DIR/app_cache.tar.zst"
 
 echo "Packaging $CACHE → $TAR_GZ …"
@@ -40,7 +41,8 @@ tar -czf "$TAR_GZ" \
   data/app_cache/cell_admin_100m.parquet \
   data/cvi_outputs
 
-ls -lh "$TAR_GZ"
+cp -f "$TAR_GZ" "$TAR_GZ_LATEST"
+ls -lh "$TAR_GZ" "$TAR_GZ_LATEST"
 
 if command -v zstd >/dev/null 2>&1; then
   echo "Also writing $TAR_ZST …"
@@ -55,13 +57,10 @@ if command -v zstd >/dev/null 2>&1; then
     data/app_cache/sources.json \
     data/app_cache/cell_admin_100m.parquet \
     data/cvi_outputs \
-    | zstd -T0 -19 -o "$TAR_ZST"
+    | zstd -f -T0 -19 -o "$TAR_ZST"
   ls -lh "$TAR_ZST"
-  # stable name for HF bootstrap default
-  cp -f "$TAR_ZST" "$OUT_DIR/app_cache.tar.zst" 2>/dev/null || true
 else
-  echo "zstd not installed — using .tar.gz only (set CVI_HF_FILENAME=app_cache_*.tar.gz)"
-  cp -f "$TAR_GZ" "$OUT_DIR/app_cache.tar.gz"
+  echo "zstd not installed — using .tar.gz only (set CVI_HF_FILENAME=app_cache.tar.gz)"
 fi
 
 echo "Done. Upload $OUT_DIR/app_cache.tar.* to Hugging Face (see app/DEPLOY.md)."

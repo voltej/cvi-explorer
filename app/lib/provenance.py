@@ -195,6 +195,46 @@ SOURCES: dict[str, dict[str, Any]] = {
         "url": "https://statistik.arbeitsagentur.de/",
         "product": "Arbeitsmarkt kommunal 202412",
     },
+    "cvi_v2_stat": {
+        "id": "cvi_v2_stat",
+        "title": "CVI v2 — IPCC Pillar Composite (E + S − AC)",
+        "provider": "FOCAL Task 7.2 (derived target-free index)",
+        "inventory_id": "CVI-STAT-v2",
+        "year": "2015–2024 multi-source (v2 hygiene)",
+        "native_resolution": "100 m",
+        "grid_resolution": "100 m",
+        "crs": "EPSG:3035",
+        "license": "Mixed open + ODbL share-alike (OSM inputs)",
+        "resampling": "Domain-balanced composite over 46 signed indicators in 12 constructs",
+        "coverage": "Germany (~3.14 M populated 100 m cells; standardized on non-holdout DE)",
+        "description": (
+            "Target-free IPCC pillar composite: Vulnerability = Exposure (3 domains) "
+            "+ Sensitivity (4 domains) − Adaptive Capacity (5 domains), plus within-domain "
+            "PC1 sensitivity check and monotonic Phi(z) HYRAS Heat & Heavy-Rain Risk."
+        ),
+        "url": "",
+        "product": "FOCAL CVI v2 Statistical Composite",
+    },
+    "cvi_v2_sae": {
+        "id": "cvi_v2_sae",
+        "title": "CVI v2 — Polarity-Anchored TopK Sparse Autoencoder",
+        "provider": "FOCAL Task 7.2 (derived target-free dictionary index)",
+        "inventory_id": "CVI-SAE-v2",
+        "year": "2015–2024 multi-source + AlphaEarth 2024",
+        "native_resolution": "100 m",
+        "grid_resolution": "100 m",
+        "crs": "EPSG:3035",
+        "license": "Mixed open + CC-BY-4.0 + ODbL share-alike",
+        "resampling": "Masked block-weighted TopK SAE (m=256, k=16, 3-seed ensemble)",
+        "coverage": "Germany (~3.14 M populated 100 m cells; MV + Sachsen held out of training)",
+        "description": (
+            "Target-free sparse dictionary index trained on 149 cleaned v2 features "
+            "(including 64-D AlphaEarth embeddings). Latent atoms are polarity-anchored "
+            "to IPCC EXP/SEN/AC constructs; includes 3-seed epistemic uncertainty and HYRAS Risk."
+        ),
+        "url": "",
+        "product": "FOCAL CVI v2 TopK SAE (m=256, k=16)",
+    },
 }
 
 
@@ -251,6 +291,11 @@ _COLUMN_OVERRIDES: dict[str, dict[str, Any]] = {
         inventory_id="S07",
         product="BA AMK SGB II unemployed persons (annual mean)",
     ),
+    "admin__s07__ba_sgb2_rate": _from_source(
+        "ba_amk",
+        inventory_id="S07",
+        product="BA AMK SGB II unemployed per resident (%)",
+    ),
 }
 
 
@@ -258,6 +303,17 @@ def resolve_feature(column: str, block: str = "") -> dict[str, Any]:
     """Return provenance fields for one explorer feature column."""
     if column in _COLUMN_OVERRIDES:
         return deepcopy(_COLUMN_OVERRIDES[column])
+
+    if column.startswith("cvi_stat__"):
+        return _from_source(
+            "cvi_v2_stat",
+            product=f"IPCC Pillar Composite: {column.replace('cvi_stat__', '', 1)}",
+        )
+    if column.startswith("cvi_sae__"):
+        return _from_source(
+            "cvi_v2_sae",
+            product=f"TopK SAE Index: {column.replace('cvi_sae__', '', 1)}",
+        )
 
     if column.startswith("aef__") or block == "aef":
         return _from_source("aef", product=f"AlphaEarth embedding {column}")
@@ -330,7 +386,8 @@ def provenance_caption(prov: dict[str, Any]) -> str:
 def source_cards() -> list[dict[str, Any]]:
     """Ordered list of source cards for the Data sources page."""
     order = [
-        "aef", "zensus2022", "jrc_pop", "osm",
-        "clms_imd", "clms_tcd", "lst", "hyras", "ba_amk",
+        "cvi_v2_stat", "cvi_v2_sae",
+        "hyras", "aef", "zensus2022", "jrc_pop", "osm",
+        "clms_imd", "clms_tcd", "lst", "ba_amk",
     ]
     return [deepcopy(SOURCES[k]) for k in order if k in SOURCES]

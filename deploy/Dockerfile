@@ -12,6 +12,7 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY app /app/app
 COPY .streamlit /app/.streamlit
 COPY deploy/streamlit_app.py /app/streamlit_app.py
+COPY deploy/pages /app/pages
 
 ENV PYTHONUNBUFFERED=1
 EXPOSE 7860

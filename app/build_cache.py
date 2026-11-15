@@ -41,6 +41,7 @@ from lib.paths import (  # noqa: E402
     APP_CACHE,
     CELL_ADMIN,
     CELLS_100M,
+    CVI_OUTPUTS,
     FEATURES_CSV,
     FEATURES_JSON,
     GEMEINDE_GEOJSON,
@@ -116,6 +117,60 @@ HAZARD_META = {
     "hyras__tx90p__mean": ("Hazard", "TX90p", "percent"),
     "hyras__wsdi__mean": ("Hazard", "WSDI", "days"),
 }
+
+# (out_col, parquet_stem, src_col, component, indicator, unit, note)
+CVI_CACHE_FEATURES = [
+    # Track 1: IPCC Pillar Composite (cvi_v2_stat)
+    ("cvi_stat__cvi_vuln", "cvi_v2_stat", "cvi_vuln",
+     "CVI (IPCC Composite)", "IPCC Vulnerability (E + S − AC)", "z",
+     "Target-free domain-balanced composite across 12 constructs (higher = more vulnerable)"),
+    ("cvi_stat__cvi_vuln_pct", "cvi_v2_stat", "cvi_vuln_pct",
+     "CVI (IPCC Composite)", "IPCC Vulnerability percentile", "%",
+     "Germany-wide percentile rank (0–100 %)"),
+    ("cvi_stat__exp_score", "cvi_v2_stat", "exp_score",
+     "CVI (IPCC Composite)", "IPCC Exposure pillar (EXP)", "z",
+     "Population density + imperviousness + summer LST p90"),
+    ("cvi_stat__sen_score", "cvi_v2_stat", "sen_score",
+     "CVI (IPCC Composite)", "IPCC Sensitivity pillar (SEN)", "z",
+     "Vulnerable age + social isolation + migration/language + BA unemployment/SGB-II"),
+    ("cvi_stat__ac_score", "cvi_v2_stat", "ac_score",
+     "CVI (IPCC Composite)", "IPCC Adaptive capacity pillar (+ = better)", "z",
+     "Thermal building stock + cooling proxy + space/tenure + health & green/blue access"),
+    ("cvi_stat__cvi_vuln_pca", "cvi_v2_stat", "cvi_vuln_pca",
+     "CVI (IPCC Composite)", "IPCC Vulnerability (within-domain PC1)", "z",
+     "Sensitivity check using PC1 weights inside multi-indicator domains"),
+    ("cvi_stat__risk_heat", "cvi_v2_stat", "risk_heat",
+     "CVI (IPCC Composite)", "IPCC Heat risk (Vuln × HYRAS Heat)", "0-100",
+     "Monotonic normal-CDF geometric mean of IPCC Vulnerability and HYRAS Heat hazard"),
+    ("cvi_stat__risk_rain", "cvi_v2_stat", "risk_rain",
+     "CVI (IPCC Composite)", "IPCC Heavy-rain risk (Vuln × HYRAS Rain)", "0-100",
+     "Monotonic normal-CDF geometric mean of IPCC Vulnerability and HYRAS Rain hazard"),
+    # Track 2: Polarity-Anchored TopK SAE (cvi_v2_sae)
+    ("cvi_sae__cvi_vuln", "cvi_v2_sae", "cvi_vuln",
+     "CVI (TopK SAE)", "TopK SAE Vulnerability (E + S − AC)", "z",
+     "Target-free 3-seed TopK SAE (m=256, k=16) polarity-anchored to IPCC constructs"),
+    ("cvi_sae__cvi_vuln_pct", "cvi_v2_sae", "cvi_vuln_pct",
+     "CVI (TopK SAE)", "TopK SAE Vulnerability percentile", "%",
+     "Germany-wide percentile rank (0–100 %)"),
+    ("cvi_sae__exp_sae", "cvi_v2_sae", "exp_sae",
+     "CVI (TopK SAE)", "TopK SAE Exposure", "z",
+     "Sparse dictionary activation projection onto Exposure constructs"),
+    ("cvi_sae__sen_sae", "cvi_v2_sae", "sen_sae",
+     "CVI (TopK SAE)", "TopK SAE Sensitivity", "z",
+     "Sparse dictionary activation projection onto Sensitivity constructs"),
+    ("cvi_sae__ac_sae", "cvi_v2_sae", "ac_sae",
+     "CVI (TopK SAE)", "TopK SAE Adaptive capacity (+ = better)", "z",
+     "Sparse dictionary activation projection onto Adaptive Capacity (+ = better)"),
+    ("cvi_sae__cvi_uq_std", "cvi_v2_sae", "cvi_uq_std",
+     "CVI (TopK SAE)", "TopK SAE 3-seed uncertainty", "sd",
+     "Epistemic standard deviation across 3 independent random seeds"),
+    ("cvi_sae__risk_heat", "cvi_v2_sae", "risk_heat",
+     "CVI (TopK SAE)", "TopK SAE Heat risk (Vuln × HYRAS Heat)", "0-100",
+     "Monotonic normal-CDF geometric mean of SAE Vulnerability and HYRAS Heat hazard"),
+    ("cvi_sae__risk_rain", "cvi_v2_sae", "risk_rain",
+     "CVI (TopK SAE)", "TopK SAE Heavy-rain risk (Vuln × HYRAS Rain)", "0-100",
+     "Monotonic normal-CDF geometric mean of SAE Vulnerability and HYRAS Rain hazard"),
+]
 
 KEY_COLS = {"east_ll", "north_ll", "x_3035", "y_3035", "lon", "lat",
             "gitter_id", "ags_kreis", "ags_gem"}
@@ -247,6 +302,21 @@ def cmd_cells() -> None:
                 print(f"  {out_col}: observed={obs:.3f}")
     else:
         print(f"  skip zarr (missing {LAYERS_ZARR})")
+
+    # Join target-free CVI indices if already built in data/cvi_outputs/
+    for stem in ("cvi_v2_stat", "cvi_v2_sae"):
+        p = CVI_OUTPUTS / f"{stem}.parquet"
+        if not p.exists():
+            continue
+        spec_cols = [(out_c, src_c) for out_c, st, src_c, *_ in CVI_CACHE_FEATURES if st == stem]
+        if not spec_cols:
+            continue
+        sel_cvi = ", ".join(f'"{src_c}" AS "{out_c}"' for out_c, src_c in spec_cols)
+        cvi_df = con.execute(
+            f"SELECT east_ll, north_ll, {sel_cvi} FROM read_parquet('{p.as_posix()}')"
+        ).df()
+        joint = joint.merge(cvi_df, on=["east_ll", "north_ll"], how="left")
+        print(f"  joined {stem}: {[o for o, _ in spec_cols]}")
 
     print("Sorting by ags_kreis …")
     joint["ags_kreis"] = joint["ags_kreis"].fillna("")
@@ -503,6 +573,21 @@ def cmd_features() -> None:
         })
         seen.add(col)
 
+    # Target-free CVI indices (IPCC Composite + TopK SAE)
+    for out_col, stem, src_col, component, indicator, unit, note in CVI_CACHE_FEATURES:
+        if out_col in seen:
+            continue
+        entries.append({
+            "column": out_col,
+            "block": "cvi",
+            "component": component,
+            "indicator": indicator,
+            "unit": unit,
+            "source": f"{stem}.{src_col}",
+            "note": note,
+        })
+        seen.add(out_col)
+
     # Admin columns present in cells but missing from CSV
     if CELLS_100M.exists():
         con = duckdb.connect()
@@ -602,6 +687,57 @@ def cmd_features() -> None:
     print(f"Wrote {SOURCES_JSON}  sources={len(cards)}")
 
 
+def cmd_cvi() -> None:
+    """Fast incremental update: join CVI v2 indices into cells_100m, rebuild aggregates & catalogue."""
+    import duckdb
+
+    assert CELLS_100M.exists(), f"missing {CELLS_100M}"
+    con = duckdb.connect()
+    existing_cols = [c[0] for c in con.execute(
+        f"DESCRIBE SELECT * FROM read_parquet('{CELLS_100M.as_posix()}')"
+    ).fetchall()]
+    cvi_out_names = {out_c for out_c, *_ in CVI_CACHE_FEATURES}
+    keep_cols = [f'b."{c}"' for c in existing_cols if c not in cvi_out_names]
+
+    joins = []
+    select_cvi = []
+    for i, stem in enumerate(("cvi_v2_stat", "cvi_v2_sae")):
+        p = CVI_OUTPUTS / f"{stem}.parquet"
+        if not p.exists():
+            print(f"  skip missing {p}")
+            continue
+        spec_cols = [(out_c, src_c) for out_c, st, src_c, *_ in CVI_CACHE_FEATURES if st == stem]
+        joins.append(
+            f"LEFT JOIN read_parquet('{p.as_posix()}') s{i} "
+            f"ON b.east_ll = s{i}.east_ll AND b.north_ll = s{i}.north_ll"
+        )
+        for out_c, src_c in spec_cols:
+            select_cvi.append(f'CAST(s{i}."{src_c}" AS FLOAT) AS "{out_c}"')
+
+    assert select_cvi, "No CVI parquet files found in data/cvi_outputs/"
+    tmp_path = CELLS_100M.with_suffix(".tmp.parquet")
+    print(f"Updating {CELLS_100M} with {len(select_cvi)} CVI layers (preserving ags_kreis row order)…")
+    # Preserve exact row order of cells_100m via row_number()
+    con.execute(f"""
+        COPY (
+          WITH base AS (
+            SELECT row_number() OVER () AS _rn, *
+            FROM read_parquet('{CELLS_100M.as_posix()}')
+          )
+          SELECT {", ".join(keep_cols + select_cvi)}
+          FROM base b
+          {" ".join(joins)}
+          ORDER BY b._rn
+        ) TO '{tmp_path.as_posix()}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 100000)
+    """)
+    tmp_path.replace(CELLS_100M)
+    print(f"  updated {CELLS_100M} ({CELLS_100M.stat().st_size / 1e6:.1f} MB)")
+
+    cmd_aggregates()
+    cmd_features()
+    print("Incremental CVI cache update complete.")
+
+
 def cmd_all() -> None:
     cmd_cells()
     cmd_aggregates()
@@ -617,7 +753,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument(
         "cmd",
-        choices=["all", "cells", "aggregates", "boundaries", "features"],
+        choices=["all", "cells", "aggregates", "boundaries", "features", "cvi"],
         help="Which cache stage to run",
     )
     a = p.parse_args(argv)
@@ -627,6 +763,7 @@ def main(argv: list[str] | None = None) -> None:
         "aggregates": cmd_aggregates,
         "boundaries": cmd_boundaries,
         "features": cmd_features,
+        "cvi": cmd_cvi,
     }[a.cmd]()
 
 
