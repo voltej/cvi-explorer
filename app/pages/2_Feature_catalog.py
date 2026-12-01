@@ -14,6 +14,7 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 from lib.catalog import (  # noqa: E402
+    exclude_cvi_features,
     feature_blocks,
     filter_features,
     load_features,
@@ -37,10 +38,16 @@ def main():
         )
         return
 
-    features = load_features()
+    features = exclude_cvi_features(load_features())
     if not features:
         st.warning("features.json is empty.")
         return
+
+    st.caption(
+        "Input and climate-hazard features on the 100 m INSPIRE grid. "
+        "Derived CVI indices (`cvi_v2_stat`, `cvi_v2_sae`) live under **Source = `CVI indices`** "
+        "in the main explorer."
+    )
 
     blocks = feature_blocks(features)
     c1, c2, c3 = st.columns(3)

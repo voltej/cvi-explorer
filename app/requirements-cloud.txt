@@ -1,7 +1,7 @@
 # Runtime deps for Streamlit Community Cloud / Hugging Face Spaces
 # (no zarr/geopandas — cache is prebuilt)
 
-streamlit>=1.39
+streamlit>=1.51
 pydeck>=0.9
 duckdb>=0.10
 pyarrow>=14.0

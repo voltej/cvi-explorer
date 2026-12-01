@@ -17,6 +17,7 @@ if str(APP_DIR) not in sys.path:
 from lib.catalog import (  # noqa: E402
     CVI_CONTRACT_HELP,
     discover_cvi_outputs,
+    exclude_cvi_features,
     feature_blocks,
     feature_components,
     filter_features,
@@ -115,8 +116,8 @@ def _features():
 
 
 @st.cache_data(show_spinner=False)
-def _cvis(_folder_mtime: float):
-    return discover_cvi_outputs()
+def _cvis(_cache_key: tuple[float, float, float, float]):
+    return discover_cvi_outputs(cached_features=_features())
 
 
 def _cvi_folder_mtime() -> float:
@@ -129,26 +130,37 @@ def _cvi_folder_mtime() -> float:
     return mt
 
 
+def _cvi_cache_key() -> tuple[float, float, float, float]:
+    from lib.paths import AGG_KREIS
+    return (
+        _cvi_folder_mtime(),
+        _features_mtime(),
+        AGG_KREIS.stat().st_mtime if AGG_KREIS.exists() else 0.0,
+        CELLS_100M.stat().st_mtime if CELLS_100M.exists() else 0.0,
+    )
+
+
 def sidebar():
     st.sidebar.title("CVI Feature Explorer")
-    source = st.sidebar.radio("Source", ["Features", "CVI outputs"], index=0)
+    source = st.sidebar.radio("Source", ["CVI indices", "Features"], index=0)
 
     features = _features()
-    cvis = _cvis(_cvi_folder_mtime())
+    cvis = _cvis(_cvi_cache_key())
 
     selection: dict = {"source": source}
 
     if source == "Features":
-        blocks = feature_blocks(features)
+        input_features = exclude_cvi_features(features)
+        blocks = feature_blocks(input_features)
         sel_blocks = st.sidebar.multiselect("Blocks", blocks, default=blocks)
         comps = feature_components(
-            filter_features(features, blocks=sel_blocks or None)
+            filter_features(input_features, blocks=sel_blocks or None)
         )
         sel_comps = st.sidebar.multiselect(
             "Component (optional)", comps, default=[],
         )
         filtered = filter_features(
-            features,
+            input_features,
             blocks=sel_blocks or None,
             components=sel_comps or None,
         )
@@ -165,14 +177,16 @@ def sidebar():
             selection["column"] = filtered[idx].column
             selection["unit"] = filtered[idx].unit
             selection["kind"] = "continuous"
+            selection["cache_column"] = ""
     else:
         if not cvis:
             st.sidebar.info(
-                "No CVI outputs found yet. Drop a Parquet into "
+                "No CVI indices found yet. Drop a Parquet into "
                 "`data/cvi_outputs/` (see contract below)."
             )
             selection["feature"] = None
             selection["cvi"] = None
+            selection["cache_column"] = ""
         else:
             cvi_idx = st.sidebar.selectbox(
                 "CVI", range(len(cvis)),
@@ -188,6 +202,7 @@ def sidebar():
             selection["column"] = cc.name
             selection["unit"] = cc.unit
             selection["kind"] = cc.kind
+            selection["cache_column"] = cc.cache_column
             selection["feature"] = None
 
     level = st.sidebar.selectbox(
@@ -266,8 +281,12 @@ def _load_values(sel: dict) -> pd.DataFrame:
     if sel["source"] == "Features":
         return feature_agg(col, level, kreis=kreis)
 
+    cache_col = sel.get("cache_column")
+    if cache_col:
+        return feature_agg(cache_col, level, kreis=kreis)
+
     cvi = sel.get("cvi")
-    if cvi is None:
+    if cvi is None or cvi.path is None:
         return pd.DataFrame()
     return cvi_agg(cvi.path, col, sel.get("kind", "continuous"), level, kreis=kreis)
 
@@ -401,9 +420,11 @@ def _render_stats_hist(sel: dict):
     if level == "100m" and not kreis:
         return
 
-    if sel["source"] == "Features":
-        stats = feature_stats(col, level, kreis=kreis)
-        hist = feature_histogram(col, level, kreis=kreis)
+    cache_col = sel.get("cache_column")
+    stats_col = col if sel["source"] == "Features" else cache_col
+    if stats_col:
+        stats = feature_stats(stats_col, level, kreis=kreis)
+        hist = feature_histogram(stats_col, level, kreis=kreis)
         is_cat = False
     else:
         df = _load_values(sel)
@@ -514,15 +535,27 @@ def _selection_from_event(event, level: str) -> dict | None:
 
 def _render_profile(sel: dict, unit: dict):
     st.subheader("Unit profile")
-    features = _features()
-    cols = [f.column for f in features]
+    all_features = _features()
+    input_features = exclude_cvi_features(all_features)
+    cols = [f.column for f in all_features]
     profile = unit_profile(sel["level"], unit, cols)
 
-    # Also pull CVI values at this unit if possible
-    cvis = _cvis(_cvi_folder_mtime())
+    # Pull CVI values at this unit (prefer pre-aggregated cache, fall back to parquet for parquet-only cols)
+    cvis = _cvis(_cvi_cache_key())
     cvi_rows = []
     for cvi in cvis:
         for cc in cvi.columns:
+            if cc.cache_column and cc.cache_column in profile:
+                cvi_rows.append({
+                    "source": f"CVI:{cvi.name}",
+                    "column": cc.name,
+                    "component": "CVI",
+                    "indicator": cc.label,
+                    "value": profile[cc.cache_column],
+                })
+                continue
+            if cvi.path is None:
+                continue
             df = cvi_agg(
                 cvi.path, cc.name, cc.kind, sel["level"],
                 kreis=sel.get("kreis"),
@@ -548,7 +581,7 @@ def _render_profile(sel: dict, unit: dict):
                 })
 
     rows = []
-    for f in features:
+    for f in input_features:
         if f.column not in profile:
             continue
         rows.append({

@@ -1,5 +1,5 @@
 # Keep in sync with app/requirements.txt (Cloud may pick either)
-streamlit>=1.39,<1.67
+streamlit>=1.51,<1.67
 pydeck>=0.9
 duckdb>=0.10
 pyarrow>=14.0,<25

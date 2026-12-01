@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from lib.paths import CVI_OUTPUTS, FEATURES_JSON, SOURCES_JSON
+from lib.paths import AGG_KREIS, CELLS_100M, CVI_OUTPUTS, FEATURES_JSON, SOURCES_JSON
 from lib.provenance import provenance_caption
 
 
@@ -126,6 +126,7 @@ class CVIColumn:
     label: str = ""
     unit: str = ""
     kind: str = "continuous"  # continuous | categorical
+    cache_column: str = ""
 
     @property
     def display(self) -> str:
@@ -137,7 +138,7 @@ class CVIColumn:
 @dataclass
 class CVIOutput:
     name: str
-    path: Path
+    path: Path | None
     label: str = ""
     description: str = ""
     model: str = ""
@@ -220,6 +221,40 @@ def load_sources(path: Path | None = None) -> list[DataSource]:
     return out
 
 
+CVI_CACHE_PREFIXES: dict[str, str] = {
+    "cvi_v2_stat": "cvi_stat__",
+    "cvi_v2_sae": "cvi_sae__",
+}
+
+_SYNTHETIC_CVI_META: dict[str, dict[str, Any]] = {
+    "cvi_v2_stat": {
+        "label": "CVI v2 — IPCC Pillar Composite (E + S - AC)",
+        "description": (
+            "Target-free domain-balanced composite across 12 curated constructs "
+            "(3 EXP, 4 SEN, 5 AC) fit on non-holdout DE (excluding MV+Sachsen). "
+            "Includes separate HYRAS heat/rainfall hazards and Phi(z) risk scores."
+        ),
+        "model": "ipcc_domain_composite",
+        "matrix_version": "v2",
+    },
+    "cvi_v2_sae": {
+        "label": "CVI v2 — Polarity-Anchored TopK SAE (m=256, k=16, 3-seed)",
+        "description": (
+            "Masked block-weighted TopK SAE trained on non-holdout DE (MV+Sachsen frozen). "
+            "Atom polarity anchored via domain-balanced decoder projections onto manifest "
+            "EXP/SEN/AC indicators; includes 3-seed epistemic UQ and HYRAS risk."
+        ),
+        "model": "topk_sae_m256_k16_3seed",
+        "matrix_version": "v2",
+    },
+}
+
+
+def exclude_cvi_features(features: list[Feature]) -> list[Feature]:
+    """Return input/hazard features excluding derived CVI columns (block == 'cvi')."""
+    return [f for f in features if f.block != "cvi"]
+
+
 def feature_blocks(features: list[Feature]) -> list[str]:
     order = ["cvi", "hazard", "aef", "censA", "censB", "grid", "clms", "lst", "admin"]
     present = {f.block for f in features if f.block}
@@ -251,7 +286,7 @@ def _infer_kind(con, path: Path, col: str, declared: str | None) -> str:
 
     info = con.execute(f"""
         SELECT
-          typeof("{col}") AS t,
+          any_value(typeof("{col}")) AS t,
           count(DISTINCT "{col}") AS nuniq,
           count("{col}") AS nobs
         FROM read_parquet('{path.as_posix()}')
@@ -270,8 +305,17 @@ def _infer_kind(con, path: Path, col: str, declared: str | None) -> str:
     return "continuous"
 
 
-def discover_cvi_outputs(folder: Path | None = None) -> list[CVIOutput]:
-    """Scan data/cvi_outputs/ for parquet + optional meta.json."""
+def discover_cvi_outputs(
+    folder: Path | None = None,
+    cached_features: list[Feature] | None = None,
+) -> list[CVIOutput]:
+    """Scan data/cvi_outputs/ for parquet + optional meta.json.
+
+    When ``cached_features`` (from features.json) is provided, matching
+    continuous columns are linked via ``cache_column`` so the app can serve
+    them from the fast pre-aggregated cache, and missing parquets for
+    known CVI v2 outputs fall back to cached-only entries.
+    """
     import duckdb
 
     root = folder or CVI_OUTPUTS
@@ -279,17 +323,26 @@ def discover_cvi_outputs(folder: Path | None = None) -> list[CVIOutput]:
     results: list[CVIOutput] = []
     con = duckdb.connect()
 
-    def _cvi_priority(p: Path) -> tuple[int, str]:
-        stem = p.stem.lower()
-        if stem == "cvi_v2_stat":
-            return (0, stem)
-        if stem == "cvi_v2_sae":
-            return (1, stem)
-        if stem.startswith("demo"):
-            return (99, stem)
-        return (10, stem)
+    cached_cvi_by_col: dict[str, Feature] = {
+        f.column: f for f in (cached_features or []) if f.block == "cvi"
+    }
+    cache_mtimes = [
+        p.stat().st_mtime for p in (CELLS_100M, AGG_KREIS) if p.exists()
+    ]
+    cache_mtime = min(cache_mtimes) if cache_mtimes else 0.0
 
-    for pq_path in sorted(root.glob("*.parquet"), key=_cvi_priority):
+    def _cvi_priority_name(stem: str) -> tuple[int, str]:
+        s = stem.lower()
+        if s == "cvi_v2_stat":
+            return (0, s)
+        if s == "cvi_v2_sae":
+            return (1, s)
+        if s.startswith("demo"):
+            return (99, s)
+        return (10, s)
+
+    seen_stems: set[str] = set()
+    for pq_path in sorted(root.glob("*.parquet"), key=lambda p: _cvi_priority_name(p.stem)):
         name = pq_path.stem
         meta_path = pq_path.with_suffix(".meta.json")
         meta: dict[str, Any] = {}
@@ -311,18 +364,28 @@ def discover_cvi_outputs(folder: Path | None = None) -> list[CVIOutput]:
         if not score_cols:
             continue
 
+        prefix = CVI_CACHE_PREFIXES.get(name, "")
+        cache_fresh = cache_mtime > 0.0 and pq_path.stat().st_mtime <= cache_mtime
         col_meta = meta.get("columns") or {}
         cvi_cols: list[CVIColumn] = []
         for c in score_cols:
             cm = col_meta.get(c) or {}
             kind = _infer_kind(con, pq_path, c, cm.get("kind"))
+            candidate_cache = f"{prefix}{c}" if prefix else ""
+            cache_col = (
+                candidate_cache
+                if (cache_fresh and candidate_cache in cached_cvi_by_col and kind == "continuous")
+                else ""
+            )
             cvi_cols.append(CVIColumn(
                 name=c,
                 label=str(cm.get("label") or c),
                 unit=str(cm.get("unit") or ""),
                 kind=kind,
+                cache_column=cache_col,
             ))
 
+        seen_stems.add(name)
         results.append(CVIOutput(
             name=name,
             path=pq_path,
@@ -335,6 +398,41 @@ def discover_cvi_outputs(folder: Path | None = None) -> list[CVIOutput]:
             columns=cvi_cols,
             meta=meta,
         ))
+
+    # Fallback: synthesize CVIOutput from cached features.json if parquet is absent
+    if cached_cvi_by_col:
+        for stem, prefix in CVI_CACHE_PREFIXES.items():
+            if stem in seen_stems:
+                continue
+            matching = [
+                f for f in (cached_features or [])
+                if f.block == "cvi" and f.column.startswith(prefix)
+            ]
+            if not matching:
+                continue
+            smeta = _SYNTHETIC_CVI_META.get(stem, {})
+            cvi_cols = [
+                CVIColumn(
+                    name=f.column[len(prefix):],
+                    label=f.indicator or f.column[len(prefix):],
+                    unit=f.unit,
+                    kind="continuous",
+                    cache_column=f.column,
+                )
+                for f in matching
+            ]
+            results.append(CVIOutput(
+                name=stem,
+                path=None,
+                label=str(smeta.get("label") or stem),
+                description=str(smeta.get("description") or ""),
+                model=str(smeta.get("model") or ""),
+                matrix_version=str(smeta.get("matrix_version") or ""),
+                higher_is_worse=True,
+                columns=cvi_cols,
+            ))
+
+    results.sort(key=lambda c: _cvi_priority_name(c.name))
     return results
 
 

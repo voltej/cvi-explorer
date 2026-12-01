@@ -29,3 +29,7 @@ CVI_OUTPUTS = DATA / "cvi_outputs"
 
 # Bundled into app_cache for cloud deploys (also used locally once copied)
 CELL_ADMIN = APP_CACHE / "cell_admin_100m.parquet"
+
+# Bundled app assets (tracked in git for Docker / Cloud deploys)
+ATOM_ATLAS_JSON = REPO / "app" / "assets" / "atom_atlas_v2.json"
+ATOM_ATLAS_FALLBACK = EXPERIMENTS / "method_out" / "atom_atlas_v2.json"
